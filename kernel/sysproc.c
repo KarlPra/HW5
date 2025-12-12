@@ -7,6 +7,7 @@
 #include "spinlock.h"
 #include "proc.h"
 
+
 uint64
 sys_exit(void)
 {
@@ -112,4 +113,113 @@ sys_freepmem(void)
 {
   uint64 pages = kfreepages_count();
   return pages * PGSIZE;
+}
+
+//HW5
+// Helper: read a sem_t (int) from user space given a user pointer.
+static int
+get_sem_id_from_user(uint64 uaddr)
+{
+  sem_t id;
+  struct proc *p = myproc();
+  if (copyin(p->pagetable, (char *)&id, uaddr, sizeof(id)) < 0)
+    return -1;
+  return id;
+}
+
+uint64
+sys_sem_init(void)
+{
+  uint64 uaddr;     // user pointer to sem_t
+  int pshared;
+  int value;
+ 
+  // args: sem_t *sem, int pshared, unsigned int value
+  if (argaddr(0, &uaddr) < 0 ||
+      argint(1, &pshared) < 0 ||
+      argint(2, &value) < 0)
+    return -1;
+ 
+  // ignore pshared (we only support process-shared semaphores)
+  int id = semalloc();
+  if (id < 0)
+    return -1;
+ 
+  struct semaphore *s = &semtable.sem[id];
+ 
+  acquire(&s->lock);
+  s->value = value;
+  s->valid = 1;
+  release(&s->lock);
+ 
+  // write the semaphore ID back into *sem (user memory)
+  if (copyout(myproc()->pagetable, uaddr, (char *)&id, sizeof(id)) < 0) {
+    // if copyout fails, free the semaphore slot
+    semdealloc(id);
+    return -1;
+  }
+ 
+  return 0;
+}
+ 
+uint64
+sys_sem_destroy(void)
+{
+  uint64 uaddr;
+  if (argaddr(0, &uaddr) < 0)
+    return -1;
+ 
+  int id = get_sem_id_from_user(uaddr);
+  if (id < 0 || id >= NSEM)
+    return -1;
+ 
+  semdealloc(id);
+  return 0;
+}
+ 
+uint64
+sys_sem_wait(void)
+{
+  uint64 uaddr;
+  if (argaddr(0, &uaddr) < 0)
+    return -1;
+ 
+  int id = get_sem_id_from_user(uaddr);
+  if (id < 0 || id >= NSEM)
+    return -1;
+ 
+  struct semaphore *s = &semtable.sem[id];
+ 
+  acquire(&s->lock);
+  // classic P operation
+  while (s->value == 0) {
+    // sleep on the semaphore itself; sleep releases s->lock
+    sleep(s, &s->lock);
+  }
+  s->value--;
+  release(&s->lock);
+ 
+  return 0;
+}
+ 
+uint64
+sys_sem_post(void)
+{
+  uint64 uaddr;
+  if (argaddr(0, &uaddr) < 0)
+    return -1;
+ 
+  int id = get_sem_id_from_user(uaddr);
+  if (id < 0 || id >= NSEM)
+    return -1;
+ 
+  struct semaphore *s = &semtable.sem[id];
+ 
+  acquire(&s->lock);
+  s->value++;
+  // wake anyone sleeping in sem_wait on this semaphore
+  wakeup(s);
+  release(&s->lock);
+ 
+  return 0;
 }
